@@ -18,7 +18,7 @@ const (
 	DispositionVerify Disposition = "verify"
 	// DispositionMitigated marks friction with a known workaround or guidance and no planned fix.
 	DispositionMitigated Disposition = "mitigated"
-	// DispositionFixed marks friction that was fixed. A later capture in the group is a regression.
+	// DispositionFixed marks friction that was fixed.
 	DispositionFixed Disposition = "fixed"
 	// DispositionStale marks friction in a tool or setup that is no longer in use.
 	DispositionStale Disposition = "stale"
@@ -39,9 +39,11 @@ func ParseDisposition(value string) (Disposition, error) {
 	return "", fmt.Errorf("unknown disposition %q; use fix, verify, mitigated, fixed, stale, or noise", value)
 }
 
-// TriageEvent is one appended triage decision. ID names a capture. Group moves
-// that capture into the group of another capture. Disposition, Priority, Note
-// and Ref apply to the whole group that the capture belongs to.
+// TriageEvent is one appended triage decision. ID names a capture. Group
+// merges the group of that capture into the group of another capture, and
+// keeps the decision of that other group. Disposition applies to the whole
+// group that the capture belongs to at that time. Priority, Note and Ref
+// replace the value of the group only when they are set.
 type TriageEvent struct {
 	At          time.Time   `json:"at"`
 	ID          string      `json:"id"`
@@ -73,65 +75,83 @@ func (g CaptureGroup) LastSeen() time.Time {
 	return g.Captures[len(g.Captures)-1].At
 }
 
-// Regressed reports whether friction that was marked fixed came back: the
-// group has a capture that is newer than the fixed decision.
-func (g CaptureGroup) Regressed() bool {
-	return g.Disposition == DispositionFixed && g.LastSeen().After(g.DecidedAt)
+// CameBack reports whether friction that was closed as fixed, mitigated or
+// stale was captured again: the group has a capture that is newer than the
+// decision. Noise stays closed.
+func (g CaptureGroup) CameBack() bool {
+	closed := g.Disposition == DispositionFixed || g.Disposition == DispositionMitigated || g.Disposition == DispositionStale
+	return closed && g.LastSeen().After(g.DecidedAt)
 }
 
 // NeedsAttention reports whether the group still needs triage or work.
 func (g CaptureGroup) NeedsAttention() bool {
 	open := g.Disposition == DispositionNew || g.Disposition == DispositionFix || g.Disposition == DispositionVerify
-	return open || g.Regressed()
+	return open || g.CameBack()
 }
 
-// GroupCaptures replays the triage log over the captures and returns the
-// groups, most recently seen first. Events that name an unknown capture are
-// ignored.
+// GroupCaptures replays the triage log, one event at a time, over the
+// captures and returns the groups, most recently seen first. Events that name
+// an unknown capture are ignored.
 func GroupCaptures(captures []Capture, events []TriageEvent) []CaptureGroup {
+	// parent links each capture to the capture that its group is named after.
+	// Only a group head is ever linked, and never to a member of its own
+	// group, so the links cannot form a cycle.
 	parent := make(map[string]string, len(captures))
 	for _, capture := range captures {
 		parent[capture.ID] = capture.ID
 	}
-	for _, event := range events {
-		_, knownID := parent[event.ID]
-		_, knownGroup := parent[event.Group]
-		if knownID && knownGroup {
-			parent[event.ID] = event.Group
-		}
-	}
-	root := func(id string) string {
-		for steps := 0; parent[id] != id && steps < len(parent); steps++ {
+	head := func(id string) string {
+		for parent[id] != id {
 			id = parent[id]
 		}
 		return id
+	}
+	decisions := make(map[string]CaptureGroup)
+	for _, event := range events {
+		if _, known := parent[event.ID]; !known {
+			continue
+		}
+		if _, known := parent[event.Group]; known {
+			from, to := head(event.ID), head(event.Group)
+			if from != to {
+				parent[from] = to
+				delete(decisions, from)
+			}
+		}
+		if event.Disposition == "" {
+			continue
+		}
+		id := head(event.ID)
+		decision := decisions[id]
+		decision.Disposition, decision.DecidedAt = event.Disposition, event.At
+		if event.Priority != 0 {
+			decision.Priority = event.Priority
+		}
+		if event.Note != "" {
+			decision.Note = event.Note
+		}
+		if event.Ref != "" {
+			decision.Ref = event.Ref
+		}
+		decisions[id] = decision
 	}
 
 	groups := make(map[string]*CaptureGroup)
 	var order []string
 	for _, capture := range captures {
-		id := root(capture.ID)
+		id := head(capture.ID)
 		group, ok := groups[id]
 		if !ok {
-			group = &CaptureGroup{ID: id, Disposition: DispositionNew}
+			decision := decisions[id]
+			decision.ID = id
+			if decision.Disposition == "" {
+				decision.Disposition = DispositionNew
+			}
+			group = &decision
 			groups[id] = group
 			order = append(order, id)
 		}
 		group.Captures = append(group.Captures, capture)
-	}
-	for _, event := range events {
-		if event.Disposition == "" {
-			continue
-		}
-		if _, known := parent[event.ID]; !known {
-			continue
-		}
-		group := groups[root(event.ID)]
-		group.Disposition = event.Disposition
-		group.Priority = event.Priority
-		group.Note = event.Note
-		group.Ref = event.Ref
-		group.DecidedAt = event.At
 	}
 
 	result := make([]CaptureGroup, 0, len(order))
@@ -144,13 +164,13 @@ func GroupCaptures(captures []Capture, events []TriageEvent) []CaptureGroup {
 	return result
 }
 
-// RankFixQueue returns the groups that need work, most urgent first:
-// regressions, then priority, then number of repeats, then recency. A group
-// needs work when it has the disposition fix or verify, or when it regressed.
+// RankFixQueue returns the groups that need work, most urgent first: groups
+// that came back, then priority, then number of repeats, then recency. A group
+// needs work when it has the disposition fix or verify, or when it came back.
 func RankFixQueue(groups []CaptureGroup) []CaptureGroup {
 	var queue []CaptureGroup
 	for _, group := range groups {
-		if group.Disposition == DispositionFix || group.Disposition == DispositionVerify || group.Regressed() {
+		if group.Disposition == DispositionFix || group.Disposition == DispositionVerify || group.CameBack() {
 			queue = append(queue, group)
 		}
 	}
@@ -162,8 +182,8 @@ func RankFixQueue(groups []CaptureGroup) []CaptureGroup {
 	}
 	sort.SliceStable(queue, func(i, j int) bool {
 		a, b := queue[i], queue[j]
-		if a.Regressed() != b.Regressed() {
-			return a.Regressed()
+		if a.CameBack() != b.CameBack() {
+			return a.CameBack()
 		}
 		if priority(a) != priority(b) {
 			return priority(a) < priority(b)

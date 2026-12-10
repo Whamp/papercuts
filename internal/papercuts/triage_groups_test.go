@@ -38,35 +38,61 @@ func TestGroupCapturesAppliesLatestDecisionToWholeGroup(t *testing.T) {
 	}
 }
 
-func TestGroupCapturesFlagsFixedFrictionThatCameBack(t *testing.T) {
+func TestGroupCapturesFlagsClosedFrictionThatCameBack(t *testing.T) {
 	t.Parallel()
 	captures := []Capture{{ID: "old", At: day(1)}, {ID: "again", At: day(9)}}
-	fixed := []TriageEvent{{At: day(5), ID: "old", Disposition: DispositionFixed}}
+	tests := []struct {
+		disposition Disposition
+		wantBack    bool
+	}{
+		{DispositionFixed, true}, {DispositionMitigated, true}, {DispositionStale, true}, {DispositionNoise, false},
+	}
+	for _, test := range tests {
+		closed := []TriageEvent{{At: day(5), ID: "old", Disposition: test.disposition}}
 
-	before := GroupCaptures(captures[:1], fixed)
-	if before[0].Regressed() || before[0].NeedsAttention() {
-		t.Errorf("fixed group with no later capture: Regressed() = %t, NeedsAttention() = %t; want false, false", before[0].Regressed(), before[0].NeedsAttention())
-	}
-	after := GroupCaptures(captures, append(fixed, TriageEvent{At: day(10), ID: "again", Group: "old"}))
-	if len(after) != 1 || !after[0].Regressed() || !after[0].NeedsAttention() {
-		t.Fatalf("fixed group with a later capture = %+v; want one regressed group", after)
-	}
-	if queue := RankFixQueue(after); len(queue) != 1 || queue[0].ID != "old" {
-		t.Errorf("RankFixQueue() = %v, want the regressed group", groupIDs(queue))
+		before := GroupCaptures(captures[:1], closed)
+		if before[0].CameBack() || before[0].NeedsAttention() {
+			t.Errorf("%s group with no later capture: CameBack() = %t, NeedsAttention() = %t; want false, false", test.disposition, before[0].CameBack(), before[0].NeedsAttention())
+		}
+		after := GroupCaptures(captures, append(closed, TriageEvent{At: day(10), ID: "again", Group: "old"}))
+		if len(after) != 1 || after[0].CameBack() != test.wantBack || after[0].NeedsAttention() != test.wantBack {
+			t.Errorf("%s group with a later capture = %+v; want one group with CameBack() = %t", test.disposition, after, test.wantBack)
+		}
+		if queue := RankFixQueue(after); (len(queue) == 1) != test.wantBack {
+			t.Errorf("RankFixQueue() for a %s group with a later capture = %v; want it in the queue: %t", test.disposition, groupIDs(queue), test.wantBack)
+		}
 	}
 }
 
-func TestGroupCapturesSurvivesGroupCycles(t *testing.T) {
+func TestGroupCapturesKeepsTargetDecisionWhenACaptureJoins(t *testing.T) {
+	t.Parallel()
+	captures := []Capture{{ID: "lane", At: day(1)}, {ID: "repeat", At: day(6)}}
+	events := []TriageEvent{
+		{At: day(2), ID: "lane", Disposition: DispositionFix, Priority: 1, Note: "do not delete cwd", Ref: "https://example.invalid/pr/9"},
+		{At: day(3), ID: "lane", Disposition: DispositionFixed},
+		{At: day(7), ID: "repeat", Disposition: DispositionNoise},
+		{At: day(8), ID: "repeat", Group: "lane"},
+	}
+	groups := GroupCaptures(captures, events)
+	if len(groups) != 1 {
+		t.Fatalf("GroupCaptures() returned %d groups, want 1", len(groups))
+	}
+	got := groups[0]
+	if got.ID != "lane" || got.Disposition != DispositionFixed || !got.DecidedAt.Equal(day(3)) || !got.CameBack() {
+		t.Errorf("group = %+v; want the lane group, still fixed on day 3, and marked as came back", got)
+	}
+	if got.Priority != 1 || got.Note != "do not delete cwd" || got.Ref != "https://example.invalid/pr/9" {
+		t.Errorf("group = %+v; want priority, note and ref kept from the earlier fix decision", got)
+	}
+}
+
+func TestGroupCapturesJoinsGroupsOnceWhenLinksPointBothWays(t *testing.T) {
 	t.Parallel()
 	captures := []Capture{{ID: "a", At: day(1)}, {ID: "b", At: day(2)}}
 	events := []TriageEvent{{At: day(3), ID: "a", Group: "b"}, {At: day(3), ID: "b", Group: "a"}}
 	groups := GroupCaptures(captures, events)
-	total := 0
-	for _, group := range groups {
-		total += len(group.Captures)
-	}
-	if total != 2 {
-		t.Errorf("GroupCaptures() with a cycle kept %d captures, want 2", total)
+	if len(groups) != 1 || groups[0].ID != "b" || len(groups[0].Captures) != 2 {
+		t.Errorf("GroupCaptures() = %+v; want one group named b with 2 captures", groups)
 	}
 }
 

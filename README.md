@@ -41,13 +41,15 @@ A group is a set of captures that report the same friction. A triage decision ap
 | `fix` | Needs a fix or a safeguard. |
 | `verify` | Needs a named check before a decision. |
 | `mitigated` | A workaround or guidance exists, and no fix is planned. |
-| `fixed` | Was fixed. A later capture in the group is a regression. |
+| `fixed` | Was fixed. |
 | `stale` | The tool or setup is no longer in use. |
 | `noise` | Not friction: a corrected own mistake or an expected failure. |
 
-`papercuts queue` shows the groups with the disposition `fix` or `verify` and each group that regressed. It ranks regressions first, then by priority (1 is the highest, 2 is the default), then by the number of repeats, then by the most recent capture.
+`papercuts queue` shows the groups with the disposition `fix` or `verify` and each group that came back. It ranks the groups that came back first, then by priority (1 is the highest, 2 is the default), then by the number of repeats, then by the most recent capture.
 
-When a capture joins a group that is marked `fixed`, the group shows `REGRESSED` and moves to the top of the queue. This is how Papercuts shows that friction came back.
+A group that is `fixed`, `mitigated` or `stale` is closed. When a capture that is newer than that decision joins the group, the group shows `CAME BACK` and moves to the top of the queue. This is how Papercuts shows that friction came back. A `noise` group stays closed.
+
+`triage <id> --group <other id>` merges the group of the first capture into the group of the second, and the decision of the second group stays. A later decision keeps the priority, note and reference of the group unless the command gives new values.
 
 ## Data
 
@@ -58,7 +60,7 @@ Papercuts keeps two append-only files in one directory, `~/.papercuts` by defaul
 | `captures.jsonl` | One JSON object per capture. |
 | `triage.jsonl` | One JSON object per triage decision. The current state is the result of all decisions in order. |
 
-Each command appends one complete line with a single write and syncs the file, so agents can capture at the same time without a lock. Papercuts creates the directory and the files on first use, readable only by the owner. Papercuts never rewrites or deletes a line.
+Each capture and each triage decision is one complete line, appended with a single write and synced, so agents can capture at the same time without a lock. Papercuts creates the directory and the files on first use. On Linux and macOS only the owner can read them. Papercuts never rewrites or deletes a line.
 
 Papercuts targets local filesystems on Linux, macOS, and Windows. Append behavior on network, FUSE, and cloud-synced filesystems depends on that filesystem and is not guaranteed.
 
@@ -66,7 +68,7 @@ Papercuts targets local filesystems on Linux, macOS, and Windows. Append behavio
 
 Version 0.2 replaces the Markdown logs with the store above. It does not change or delete a v0.1.0 log.
 
-- Commands written for v0.1.0 still record the friction: `papercuts capture --severity <level> [--global|--project] [--reporter <label>] [--model <name>] [--stdin] "<text>"`. Severity, reporter and model are stored when given. They are no longer necessary.
+- Commands written for v0.1.0 still record the friction: `papercuts capture --severity <level> [--global|--project] [--reporter <label>] [--model <name>] [--stdin] "<text>"`. Severity, reporter and model are stored when given. They are no longer necessary. Options can stand before or after a quoted description.
 - There is one store for all directories. `--global`, `--project`, `--global-path` and `PAPERCUTS_GLOBAL_PATH` have no effect.
 - `papercuts init` does nothing and succeeds. Papercuts no longer writes to `AGENTS.md`; use `papercuts guidance`.
 - To bring old captures into the store, run `papercuts import <path to PAPERCUTS.md>` for each old log. You can repeat the command safely: a capture that is already present is not added again.

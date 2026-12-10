@@ -28,11 +28,12 @@ _Avoid_: Cluster, duplicate
 The triage decision for a group: fix, verify, mitigated, fixed, stale or noise. A group without a decision is new.
 _Avoid_: Status, resolution
 
-**Regression**:
-A capture that is newer than the fixed decision of its group. It shows that the friction came back.
+**Came back**:
+The state of a group that was closed as fixed, mitigated or stale and then got a newer capture. It shows that the friction returned.
+_Avoid_: Regression, reopened
 
 **Queue**:
-The ranked list of groups that need work: each regression, and each group with the disposition fix or verify.
+The ranked list of groups that need work: each group that came back, and each group with the disposition fix or verify.
 _Avoid_: Backlog
 
 **Guidance**:

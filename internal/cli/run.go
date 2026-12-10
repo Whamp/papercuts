@@ -118,12 +118,19 @@ type captureArgs struct {
 }
 
 // parseCaptureArgs accepts the bare form and every v0.1.0 capture flag, so
-// that a command written from old habit still records the friction.
+// that a command written from old habit still records the friction. Options
+// can stand before or after a quoted description. When the description is
+// not quoted, everything after its second word is text, so that a sentence
+// that contains '--help' or '-' is recorded and not interpreted.
 func parseCaptureArgs(args []string) (captureArgs, error) {
 	var parsed captureArgs
 	var words []string
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
+		if len(words) >= 2 {
+			words = append(words, args[index:]...)
+			break
+		}
 		name, value, hasValue := strings.Cut(argument, "=")
 		if !strings.HasPrefix(argument, "--") && argument != "-h" {
 			if argument == "-" {
@@ -225,8 +232,8 @@ func loadGroups(system System) ([]papercuts.Capture, []papercuts.CaptureGroup, e
 // groupStatus is the one-word state shown by list, show and queue.
 func groupStatus(group papercuts.CaptureGroup) string {
 	status := string(group.Disposition)
-	if group.Regressed() {
-		status = "REGRESSED"
+	if group.CameBack() {
+		status = "CAME BACK"
 	}
 	if group.Priority != 0 {
 		status += " P" + strconv.Itoa(group.Priority)
@@ -314,6 +321,9 @@ func runShow(args []string, system System) (string, error) {
 				}
 			}
 			fmt.Fprintf(&output, "group: %s (%d captures)\nstatus: %s\n", group.ID, len(group.Captures), groupStatus(group))
+			if group.CameBack() {
+				fmt.Fprintf(&output, "was: %s on %s\n", group.Disposition, group.DecidedAt.Format(time.DateOnly))
+			}
 			for _, field := range [][2]string{{"note", group.Note}, {"ref", group.Ref}} {
 				if field[1] != "" {
 					fmt.Fprintf(&output, "%s: %s\n", field[0], field[1])

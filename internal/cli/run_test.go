@@ -72,6 +72,9 @@ func TestFirstCaptureCommandSucceedsWithoutSetup(t *testing.T) {
 		{name: "dash reads stdin", args: []string{"capture", "-"}, stdin: "from a pipe", wantText: "from a pipe"},
 		{name: "flags before bare text", args: []string{"--severity", "low", "bare text after a flag"}, wantText: "bare text after a flag", want: papercuts.Capture{Severity: "low"}},
 		{name: "text after double dash", args: []string{"capture", "--", "--help is the text"}, wantText: "--help is the text"},
+		{name: "flags after quoted text", args: []string{"capture", "old habit, flags last", "--severity", "high", "--global"}, wantText: "old habit, flags last", want: papercuts.Capture{Severity: "high"}},
+		{name: "unquoted sentence that contains --help", args: []string{"tool", "crashed", "on", "--help", "flag"}, wantText: "tool crashed on --help flag"},
+		{name: "unquoted sentence that contains a dash and an old flag", args: []string{"range", "was", "1", "-", "5", "with", "--global-path", "/tmp/x"}, stdin: "not read", wantText: "range was 1 - 5 with --global-path /tmp/x"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -126,6 +129,7 @@ func TestInvalidCommandsFailWithoutWriting(t *testing.T) {
 		{name: "missing flag value", args: []string{"capture", "text", "--severity"}, wantCode: 2, wantStderr: "requires a value"},
 		{name: "unknown disposition", args: []string{"triage", "abc", "wontfix"}, wantCode: 2, wantStderr: "no capture has an ID"},
 		{name: "show without ID", args: []string{"show"}, wantCode: 2, wantStderr: "one capture ID"},
+		{name: "queue with a bad count", args: []string{"queue", "-n", "0"}, wantCode: 2, wantStderr: "-n <count>"},
 		{name: "import of missing file", args: []string{"import", "/does/not/exist.md"}, wantCode: 1, wantStderr: "import"},
 	}
 	for _, test := range tests {
@@ -143,7 +147,7 @@ func TestInvalidCommandsFailWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestTriageLoopGroupsRanksAndFlagsRegressions(t *testing.T) {
+func TestTriageLoopGroupsRanksAndFlagsFrictionThatCameBack(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	s.mustRun("skills: 'skills update --help' ran the update")
@@ -171,17 +175,45 @@ func TestTriageLoopGroupsRanksAndFlagsRegressions(t *testing.T) {
 		t.Errorf("triage --group = %q, want confirmation of the group", got)
 	}
 	queue := s.mustRun("queue")
-	if !strings.HasPrefix(queue, " 1. "+skills) || !strings.Contains(queue, "REGRESSED") || !strings.Contains(queue, "x2") {
-		t.Errorf("queue after the friction came back = %q, want the regressed skills group first with 2 captures", queue)
+	if !strings.HasPrefix(queue, " 1. "+skills) || !strings.Contains(queue, "CAME BACK") || !strings.Contains(queue, "x2") {
+		t.Errorf("queue after the friction came back = %q, want the skills group that came back first with 2 captures", queue)
 	}
 	show := s.mustRun("show", again)
-	for _, want := range []string{"group: " + skills + " (2 captures)", "status: REGRESSED", "ref: https://example.invalid/pr/1", "same group: " + skills} {
+	for _, want := range []string{"group: " + skills + " (2 captures)", "status: CAME BACK", "was: fixed on 2026-12-01", "ref: https://example.invalid/pr/1", "same group: " + skills} {
 		if !strings.Contains(show, want) {
 			t.Errorf("show = %q, want it to contain %q", show, want)
 		}
 	}
 	if got := s.mustRun("list", "--all"); strings.Count(got, "\n") != 3 {
 		t.Errorf("list --all = %q, want three groups", got)
+	}
+}
+
+func TestQueueLimitAndAmbiguousIDPrefix(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	// Capture until two IDs share their first digit; 17 captures guarantee it.
+	shared := ""
+	for index := 0; shared == "" && index < 17; index++ {
+		s.mustRun("capture", "tool "+strings.Repeat("x", index+1)+" failed")
+		first := map[byte]bool{}
+		for _, capture := range s.captures() {
+			if first[capture.ID[0]] {
+				shared = capture.ID[:1]
+			}
+			first[capture.ID[0]] = true
+		}
+	}
+	if _, stderr, code := s.run("", "show", shared); code != 2 || !strings.Contains(stderr, "use more digits") {
+		t.Errorf("show %q = code %d, stderr %q; want code 2 and a request for more digits", shared, code, stderr)
+	}
+	captures := s.captures()
+	for _, capture := range captures {
+		s.mustRun("triage", capture.ID, "fix")
+	}
+	got := s.mustRun("queue", "-n", "1")
+	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "more groups are not shown") {
+		t.Errorf("queue -n 1 with %d groups = %q; want one group and a count of the hidden groups", len(captures), got)
 	}
 }
 
@@ -231,17 +263,19 @@ func TestReviewedHelpArtifact(t *testing.T) {
 }
 
 func FuzzParseCaptureArgs(f *testing.F) {
-	f.Add("capture --severity low text")
-	f.Add("--global --stdin - -- --x")
+	f.Add("capture\x00--severity\x00low\x00text")
+	f.Add("--global\x00--stdin\x00-\x00--\x00--x")
 	f.Add("--model")
+	f.Add("two words\x00and\x00--help\nlater")
 	f.Fuzz(func(t *testing.T, line string) {
-		args := strings.Fields(line)
+		args := strings.Split(line, "\x00")
 		parsed, err := parseCaptureArgs(args)
-		if err != nil {
+		// Once a description starts with two plain words, the parser must keep every later argument as text.
+		if len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
 			return
 		}
-		if strings.Contains(parsed.text, "\n") {
-			t.Errorf("parseCaptureArgs(%q).text = %q, want words joined by spaces", args, parsed.text)
+		if want := strings.Join(args, " "); err != nil || parsed.text != want || parsed.help || parsed.stdin {
+			t.Errorf("parseCaptureArgs(%q) = %+v, %v; want only the text %q", args, parsed, err, want)
 		}
 	})
 }

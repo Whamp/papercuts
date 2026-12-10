@@ -14,7 +14,7 @@ Review and triage:
   papercuts show <id>                   One capture with its group and triage decision
   papercuts triage <id> <disposition> [--priority 1-3] [--note <text>] [--ref <url>]
   papercuts triage <id> --group <id>    Mark a capture as a repeat of another capture
-  papercuts queue [-n <count>]          Ranked work queue: regressions, then fixes and checks
+  papercuts queue [-n <count>]          Ranked work queue; friction that came back is first
   papercuts import <PAPERCUTS.md>       Import a v0.1.0 Markdown log; safe to repeat
   papercuts guidance                    Print the short instruction to add to always-loaded agent instructions
   papercuts version
