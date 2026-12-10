@@ -241,6 +241,56 @@ func TestImportOfLegacyLogIsRepeatable(t *testing.T) {
 	}
 }
 
+func TestImportMergesTheCaptureLogOfAnotherMachine(t *testing.T) {
+	t.Parallel()
+	other := newSandbox(t)
+	other.mustRun("gargantua: first report from another machine")
+	other.mustRun("gargantua: second report from another machine")
+	otherLog := filepath.Join(other.env["PAPERCUTS_DIR"], "captures.jsonl")
+
+	s := newSandbox(t)
+	s.mustRun("desktop: a report that is already in this store")
+	if got := s.mustRun("import", otherLog); !strings.Contains(got, "Imported 2 captures") {
+		t.Errorf("first import = %q, want 2 imported", got)
+	}
+	if got := s.mustRun("import", otherLog); !strings.Contains(got, "Imported 0 captures") || !strings.Contains(got, "2 were already present") {
+		t.Errorf("second import = %q, want 0 imported and 2 already present", got)
+	}
+	got, want := s.captures(), other.captures()
+	if len(got) != 3 || got[1] != want[0] || got[2] != want[1] {
+		t.Errorf("store after two imports = %+v, want its own capture and then %+v unchanged", got, want)
+	}
+}
+
+func TestImportRejectsAFileThatIsNotACaptureLog(t *testing.T) {
+	t.Parallel()
+	const capture = `{"id":"0a1b2c3d","at":"2026-12-01T00:00:00Z","text":"a real capture"}`
+	tests := []struct {
+		name, content, wantStderr string
+	}{
+		{name: "triage log", content: `{"at":"2026-12-01T00:00:00Z","id":"0a1b2c3d","disposition":"fix"}`, wantStderr: "record 1 is not a capture"},
+		{name: "Markdown under a jsonl name", content: "# PAPERCUTS\n", wantStderr: "line 1"},
+		{name: "bad record after a good one", content: capture + "\n{}\n", wantStderr: "record 2 is not a capture"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			path := filepath.Join(t.TempDir(), "captures.jsonl")
+			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, code := s.run("", "import", path)
+			if code != 1 || !strings.Contains(stderr, test.wantStderr) {
+				t.Errorf("import exited %d with %q, want exit 1 and %q", code, stderr, test.wantStderr)
+			}
+			if got := s.captures(); len(got) != 0 {
+				t.Errorf("store after a rejected import = %+v, want no captures", got)
+			}
+		})
+	}
+}
+
 func TestGuidanceRowStaysShort(t *testing.T) {
 	t.Parallel()
 	if got := len(strings.Fields(GuidanceRow)); got > 50 {

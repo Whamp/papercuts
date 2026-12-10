@@ -87,6 +87,10 @@ Version 0.2 replaces the Markdown logs with the store above. It does not change 
 - `papercuts init` does nothing and succeeds. Papercuts no longer writes to `AGENTS.md`; use `papercuts guidance`.
 - To bring old captures into the store, run `papercuts import <path to PAPERCUTS.md>` for each old log. You can repeat the command safely: a capture that is already present is not added again.
 
+## More than one machine
+
+Each machine has its own store. To triage in one place, copy the `captures.jsonl` of the other machine and import it: `papercuts import <path to captures.jsonl>`. The file name must end in `.jsonl`. You can repeat the command safely. Triage decisions stay in the store where you made them.
+
 ## Install
 
 ### Linux and macOS

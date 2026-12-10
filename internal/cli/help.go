@@ -23,7 +23,7 @@ Review and triage:
   papercuts triage <id> --group <id>    Mark a capture as a repeat of another capture
   papercuts triage <id> --split         Take a capture out of its group
   papercuts queue [-n <count>]          Ranked work queue; friction that came back is first
-  papercuts import <PAPERCUTS.md>       Import a v0.1.0 Markdown log; safe to repeat
+  papercuts import <file>               Import a v0.1.0 Markdown log, or captures.jsonl of another machine; safe to repeat
   papercuts guidance                    Print the short instruction to add to always-loaded agent instructions
   papercuts version
 

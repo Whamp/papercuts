@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,6 +85,26 @@ func appendJSONLine(path string, record any) error {
 	return nil
 }
 
+// ParseCaptureLog reads the capture log of another store, for example
+// captures.jsonl from another machine. It rejects a line that is not a capture,
+// so that a wrong file does not add empty records.
+func ParseCaptureLog(reader io.Reader) ([]Capture, error) {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read capture log: %w", err)
+	}
+	captures, err := decodeJSONLines[Capture](data, "capture log")
+	if err != nil {
+		return nil, err
+	}
+	for index, capture := range captures {
+		if capture.ID == "" || capture.Text == "" || capture.At.IsZero() {
+			return nil, fmt.Errorf("record %d is not a capture: it needs id, at and text", index+1)
+		}
+	}
+	return captures, nil
+}
+
 func readJSONLines[T any](path string) ([]T, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -92,6 +113,10 @@ func readJSONLines[T any](path string) ([]T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read log: %w", err)
 	}
+	return decodeJSONLines[T](data, path)
+}
+
+func decodeJSONLines[T any](data []byte, name string) ([]T, error) {
 	var records []T
 	for index, line := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -99,7 +124,7 @@ func readJSONLines[T any](path string) ([]T, error) {
 		}
 		var record T
 		if err := json.Unmarshal(line, &record); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, index+1, err)
+			return nil, fmt.Errorf("%s line %d: %w", name, index+1, err)
 		}
 		records = append(records, record)
 	}

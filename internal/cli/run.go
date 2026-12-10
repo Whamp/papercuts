@@ -447,13 +447,19 @@ func runQueue(args []string, system System) (string, error) {
 
 func runImport(args []string, system System) (string, error) {
 	if len(args) != 1 {
-		return "", usagef("import: give the path of one v0.1.0 PAPERCUTS.md log")
+		return "", usagef("import: give the path of one v0.1.0 PAPERCUTS.md log, or of one captures.jsonl from another store")
 	}
 	file, err := os.Open(args[0])
 	if err != nil {
 		return "", fmt.Errorf("import: %w", err)
 	}
-	legacy, parseErr := papercuts.ParseLegacyMarkdown(file)
+	// A .jsonl file is the capture log of another store, such as the store of
+	// another machine. Any other file is a v0.1.0 Markdown log.
+	parse := papercuts.ParseLegacyMarkdown
+	if strings.HasSuffix(args[0], ".jsonl") {
+		parse = papercuts.ParseCaptureLog
+	}
+	incoming, parseErr := parse(file)
 	if err := errors.Join(parseErr, file.Close()); err != nil {
 		return "", fmt.Errorf("import %s: %w", args[0], err)
 	}
@@ -470,7 +476,7 @@ func runImport(args []string, system System) (string, error) {
 		known[capture.ID] = true
 	}
 	imported := 0
-	for _, capture := range legacy {
+	for _, capture := range incoming {
 		if known[capture.ID] {
 			continue
 		}
@@ -480,5 +486,5 @@ func runImport(args []string, system System) (string, error) {
 		known[capture.ID] = true
 		imported++
 	}
-	return fmt.Sprintf("Imported %d captures from %s; %d were already present.\n", imported, args[0], len(legacy)-imported), nil
+	return fmt.Sprintf("Imported %d captures from %s; %d were already present.\n", imported, args[0], len(incoming)-imported), nil
 }
