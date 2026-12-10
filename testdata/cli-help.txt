@@ -24,7 +24,7 @@ Data: $PAPERCUTS_DIR or ~/.papercuts (captures.jsonl and triage.jsonl, append-on
 The v0.1.0 form 'papercuts capture --severity <level> [--global] "<text>"' still works. 'papercuts init' does nothing.
 
 $ papercuts guidance
-When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue: `papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"`. Skip your own typos and expected test failures.
+When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue. One command, no --help needed: `papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"`. Skip your own typos and expected test failures.
 
 $ papercuts version
 papercuts v0.2.0

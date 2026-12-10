@@ -14,7 +14,7 @@ papercuts "RELEASING.md: 'make release' fails with 'no rule to make target'. Did
 
 Agents record friction only if their instructions tell them to. Add the output of `papercuts guidance` to the instructions that your agents always load, such as a global `AGENTS.md` or `CLAUDE.md`:
 
-> When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue: `papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"`. Skip your own typos and expected test failures.
+> When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue. One command, no --help needed: `papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"`. Skip your own typos and expected test failures.
 
 ## What a capture contains
 

@@ -2,7 +2,7 @@ package cli
 
 // GuidanceRow is the text that belongs in always-loaded agent instructions.
 // It must stay at or below 50 words; TestGuidanceRowStaysShort enforces that.
-const GuidanceRow = `When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue: ` +
+const GuidanceRow = `When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue. One command, no --help needed: ` +
 	"`papercuts \"<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>\"`" +
 	`. Skip your own typos and expected test failures.`
 
