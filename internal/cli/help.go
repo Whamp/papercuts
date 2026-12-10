@@ -1,78 +1,33 @@
 package cli
 
-import (
-	"fmt"
-	"strings"
+// GuidanceRow is the text that belongs in always-loaded agent instructions.
+// It must stay at or below 50 words; TestGuidanceRowStaysShort enforces that.
+const GuidanceRow = `When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue. One command, no --help needed: ` +
+	"`papercuts \"<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>\"`" +
+	`. Skip your own typos and expected test failures.`
 
-	"github.com/Whamp/papercuts/internal/papercuts"
-)
+const helpText = `Record friction that an agent meets while it does other work, so that it gets fixed.
 
-func rootHelp() string {
-	return `Record workflow friction encountered while doing other work.
+Record friction. This works from any directory and needs no setup:
+  papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"
 
-Usage:
-  papercuts <command> [options]
+A good capture names the tool, the exact failing command and the next check:
+  papercuts "pi-subagents 0.65.1: a run reported 'failed: produced no output' although the child finished and wrote its report. Did instead: read the report file. Check: how the parent detects child output."
+  papercuts "RELEASING.md: 'make release' fails with 'no rule to make target'. Did instead: ran scripts/release.sh. Check: correct the document or add the target."
+Do not capture your own typos, a test that fails because of the bug you are fixing, or a secret value.
 
-Commands:
-  capture  Append one papercut to a project or global log
-  init     Initialize a log and optionally add AGENTS.md guidance
-  version  Show the version
+Review and triage:
+  papercuts list [--all]                Groups that need attention; --all shows every group
+  papercuts show <id>                   One capture with its group and triage decision
+  papercuts triage <id> <disposition> [--priority 1-3] [--note <text>] [--ref <url>]
+  papercuts triage <id> --group <id>    Mark a capture as a repeat of another capture
+  papercuts triage <id> --split         Take a capture out of its group
+  papercuts queue [-n <count>]          Ranked work queue; friction that came back is first
+  papercuts import <file>               Import a v0.1.0 Markdown log, or captures.jsonl of another machine; safe to repeat
+  papercuts guidance                    Print the short instruction to add to always-loaded agent instructions
+  papercuts version
 
-Options:
-  -h, --help  Show help
-  --version   Show the version
-
-Run ` + "`papercuts <command> --help`" + ` for command options.
+Dispositions: fix, clarify, verify, mitigated, fixed, stale, noise.
+Data: $PAPERCUTS_DIR or ~/.papercuts (captures.jsonl and triage.jsonl, append-only).
+The v0.1.0 form 'papercuts capture --severity <level> [--global] "<text>"' still works. 'papercuts init' does nothing.
 `
-}
-
-func initHelp() string {
-	return `Initialize a project or global Papercuts log. Project scope is the default.
-
-Usage:
-  papercuts init [options]
-
-Options:
-  --project             Initialize ./PAPERCUTS.md (default)
-  --global              Initialize the global log
-  --global-path <path>  Override the global log; requires --global
-  --agents              Create or update ./AGENTS.md guidance
-  --no-agents           Leave AGENTS.md unchanged and do not prompt
-  -h, --help            Show help
-
-Without --agents or --no-agents, a terminal session asks before changing AGENTS.md. Non-terminal execution leaves AGENTS.md unchanged.
-
-Environment:
-  PAPERCUTS_GLOBAL_PATH  Global log override used when --global-path is absent
-`
-}
-
-func captureHelp() string {
-	var help strings.Builder
-	help.WriteString(`Append one papercut to a project or global log. Project scope is the default.
-
-Usage:
-  papercuts capture --severity <low|medium|high> [options] <description>
-  papercuts capture --severity <low|medium|high> [options] --stdin
-
-Severity:
-`)
-	for _, definition := range papercuts.SeverityDefinitions() {
-		fmt.Fprintf(&help, "  %-8s%s\n", definition.Value, definition.HelpSummary)
-	}
-	help.WriteString(`
-Options:
-  --severity <level>    Required severity: low, medium, or high
-  --project             Write to ./PAPERCUTS.md (default)
-  --global              Write to the global log
-  --global-path <path>  Override the global log; requires --global
-  --reporter <label>    Attach a reporter label
-  --model <label>       Attach a model label
-  --stdin               Read the complete description from standard input
-  -h, --help            Show help
-
-Environment:
-  PAPERCUTS_GLOBAL_PATH  Global log override used when --global-path is absent
-`)
-	return help.String()
-}

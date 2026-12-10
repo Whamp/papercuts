@@ -1,27 +1,40 @@
 # Papercuts
 
-Papercuts captures workflow friction that agents encounter while working so a user can improve the environment later.
+Papercuts records the friction that agents meet while they work, and turns the records into a ranked queue of fixes for the person or agent who maintains the environment.
 
 ## Language
 
 **Papercut**:
-A concrete instance of workflow friction encountered by a human or agent while pursuing another task.
+A concrete instance of friction that an agent meets while it does another task: a tool that fails, a document that misleads, an environment that forces a workaround.
 _Avoid_: Issue, complaint
 
 **Capture**:
-The act of appending one papercut to its project or global log.
-_Avoid_: Report, ticket creation
+One recorded papercut. Also the act of recording it. A capture has a stable ID and is never changed after it is written.
+_Avoid_: Report, ticket, entry
 
-**Attribution**:
-Optional, caller-supplied labels for the reporter and model associated with a capture. Papercuts never infer identity from Git, the operating-system account, or the environment.
+**Store**:
+The one directory that holds all captures and all triage decisions for a user, for every project and every agent runtime.
+_Avoid_: Log, project scope, global scope
 
-**Project scope**:
-The work contained by the agent session’s starting directory.
-_Avoid_: Repository scope, Git scope
+**Detected context**:
+The facts that Papercuts reads from the environment at capture time: time, working directory, host, and agent runtime, session and model. The caller does not supply them.
+_Avoid_: Attribution
 
-**Global scope**:
-Work outside the current project or in tooling and environment shared across projects.
-_Avoid_: Project scope
+**Group**:
+A set of captures that report the same friction. The group is named after one of its captures.
+_Avoid_: Cluster, duplicate
 
-**Severity**:
-The reporter’s required classification of a papercut as low, medium, or high impact. Low means an avoidable detour that did not change the approach or confidence in the result. Medium means meaningful rework, repeated attempts, a workaround, a changed approach, or reduced confidence while the task remained safely completable. High means blocked completion, required human or environment intervention, or credible risk of an incorrect, destructive, or insecure result. When several meanings apply, use the highest severity.
+**Disposition**:
+The triage decision for a group: fix, clarify, verify, mitigated, fixed, stale or noise. A group without a decision is new.
+_Avoid_: Status, resolution
+
+**Came back**:
+The state of a group that was closed as fixed, mitigated or stale and then got a newer capture. It shows that the friction returned.
+_Avoid_: Regression, reopened
+
+**Queue**:
+The ranked list of groups that need work: each group that came back, and each group with the disposition fix, clarify or verify.
+_Avoid_: Backlog
+
+**Guidance**:
+The short instruction, at most 50 words, that tells an agent when and how to capture. It belongs in the instructions that an agent always loads.

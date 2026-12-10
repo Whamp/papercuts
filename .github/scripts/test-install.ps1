@@ -45,7 +45,8 @@ try {
     $env:PAPERCUTS_VERSION = $null
 
     $helpOutput = & $installer -Help | Out-String
-    if ($helpOutput -notlike '*Usage: install.ps1 [-Help]*') {
+    # Contains compares literally; -like would read [-Help] as a wildcard character set.
+    if (-not $helpOutput.Contains('Usage: install.ps1 [-Help]')) {
         throw "installer help did not include usage; output was: $helpOutput"
     }
     if ((Test-Path -LiteralPath $requestLog) -or (Test-Path -LiteralPath (Join-Path $installDirectory 'papercuts.exe'))) {

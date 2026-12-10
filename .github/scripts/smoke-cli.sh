@@ -11,46 +11,49 @@ if [[ ! -x $binary ]]; then
   printf 'papercuts binary is not executable: %s\n' "$binary" >&2
   exit 1
 fi
+repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+trap 'rm -r -- "$root"' EXIT
 
-project="$root/project"
-mkdir "$project"
-cd "$project"
-if "$binary" capture --severity low 'recovery smoke' >capture.out 2>capture.err; then
-  echo 'capture unexpectedly succeeded before project initialization' >&2
+# The first command of a new user: no setup, any directory, default store.
+home="$root/home"
+work="$root/any/directory"
+mkdir -p "$home" "$work"
+cd "$work"
+env -u PAPERCUTS_DIR HOME="$home" "$binary" 'smoke: the first command ran without setup. Check: the default store.'
+grep -F 'the first command ran without setup' "$home/.papercuts/captures.jsonl"
+if [[ -n $(ls -A "$work") ]]; then
+  echo 'capture wrote into the working directory' >&2
   exit 1
 fi
-# The recovery command is literal output, not shell syntax.
-# shellcheck disable=SC2016
-grep -F 'run `papercuts init --project`' capture.err
+
+export PAPERCUTS_DIR="$root/store"
+
+# Commands written for v0.1.0 still record the friction.
 "$binary" init --no-agents
-"$binary" capture --severity low 'project smoke'
-grep -F '> project smoke' PAPERCUTS.md
+"$binary" capture --global --severity low 'old form smoke'
+printf 'stdin line one\nstdin line two\n' | "$binary" capture --severity medium --stdin
+grep -F 'old form smoke' "$PAPERCUTS_DIR/captures.jsonl"
+# The newline is stored as a JSON escape, so the pattern holds a literal backslash.
+grep -F 'stdin line one\nstdin line two' "$PAPERCUTS_DIR/captures.jsonl"
 
-global_log="$root/global/PAPERCUTS.md"
-if "$binary" capture --global --global-path "$global_log" --severity low 'global recovery smoke' >global.out 2>global.err; then
-  echo 'capture unexpectedly succeeded before global initialization' >&2
+# A mistyped command fails, says how to capture, and writes nothing.
+if "$binary" status >"$root/status.out" 2>"$root/status.err"; then
+  echo 'an unknown command unexpectedly succeeded' >&2
   exit 1
 fi
-grep -F 'papercuts init --global --global-path' global.err
-"$binary" init --global --global-path "$global_log" --no-agents
-printf 'global line one\nglobal line two\n' | "$binary" capture --global --global-path "$global_log" --severity medium --stdin
-grep -F '> global line one' "$global_log"
-grep -F '> global line two' "$global_log"
+grep -F 'to record friction run' "$root/status.err"
+[[ $(wc -l <"$PAPERCUTS_DIR/captures.jsonl") -eq 2 ]]
 
-agents_project="$root/agents"
-mkdir "$agents_project"
-cd "$agents_project"
-"$binary" init --agents
-grep -F '<!-- papercuts:begin -->' AGENTS.md
-grep -F '<!-- papercuts:end -->' AGENTS.md
+# Triage puts a capture into the ranked queue.
+id=$("$binary" list | awk 'NR == 1 { print $1 }')
+"$binary" triage "$id" fix --priority 1 --note 'smoke note'
+"$binary" queue >"$root/queue.out"
+grep -F "$id" "$root/queue.out"
+grep -F 'smoke note' "$root/queue.out"
 
-if [[ $(uname -s) == Linux ]]; then
-  command -v script >/dev/null
-  interactive_project="$root/interactive"
-  mkdir "$interactive_project"
-  printf 'y\n' | script -qec "cd '$interactive_project' && '$binary' init" /dev/null >/dev/null
-  grep -F '<!-- papercuts:begin -->' "$interactive_project/AGENTS.md"
-fi
+# A v0.1.0 log imports once.
+"$binary" import "$repository/testdata/legacy-v0.1.0-log.md" >"$root/import.out"
+grep -E '^Imported [1-9]' "$root/import.out"
+"$binary" import "$repository/testdata/legacy-v0.1.0-log.md" | grep -F 'Imported 0 captures'
