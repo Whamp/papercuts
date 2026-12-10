@@ -14,6 +14,9 @@ const (
 	DispositionNew Disposition = "new"
 	// DispositionFix marks friction that needs a fix or a safeguard.
 	DispositionFix Disposition = "fix"
+	// DispositionClarify marks friction where nothing is broken: agents need an
+	// instruction or a corrected document.
+	DispositionClarify Disposition = "clarify"
 	// DispositionVerify marks friction that needs a named check before a decision.
 	DispositionVerify Disposition = "verify"
 	// DispositionMitigated marks friction with a known workaround or guidance and no planned fix.
@@ -31,17 +34,18 @@ const defaultPriority = 2
 
 // ParseDisposition converts a triage command word to a Disposition.
 func ParseDisposition(value string) (Disposition, error) {
-	for _, disposition := range []Disposition{DispositionFix, DispositionVerify, DispositionMitigated, DispositionFixed, DispositionStale, DispositionNoise} {
+	for _, disposition := range []Disposition{DispositionFix, DispositionClarify, DispositionVerify, DispositionMitigated, DispositionFixed, DispositionStale, DispositionNoise} {
 		if value == string(disposition) {
 			return disposition, nil
 		}
 	}
-	return "", fmt.Errorf("unknown disposition %q; use fix, verify, mitigated, fixed, stale, or noise", value)
+	return "", fmt.Errorf("unknown disposition %q; use fix, clarify, verify, mitigated, fixed, stale, or noise", value)
 }
 
 // TriageEvent is one appended triage decision. ID names a capture. Group
 // merges the group of that capture into the group of another capture, and
-// keeps the decision of that other group. Disposition applies to the whole
+// keeps the decision of that other group. Split takes the capture out of its
+// group, to correct a wrong merge. Disposition applies to the whole
 // group that the capture belongs to at that time. Priority, Note and Ref
 // replace the value of the group only when they are set.
 type TriageEvent struct {
@@ -49,6 +53,7 @@ type TriageEvent struct {
 	ID          string      `json:"id"`
 	Disposition Disposition `json:"disposition,omitempty"`
 	Group       string      `json:"group,omitempty"`
+	Split       bool        `json:"split,omitempty"`
 	// Priority is 1 (highest) to 3; 0 means not set.
 	Priority int    `json:"priority,omitempty"`
 	Note     string `json:"note,omitempty"`
@@ -83,9 +88,15 @@ func (g CaptureGroup) CameBack() bool {
 	return closed && g.LastSeen().After(g.DecidedAt)
 }
 
+// needsWork reports whether the decision asks for work: a fix, a
+// clarification or a check.
+func (g CaptureGroup) needsWork() bool {
+	return g.Disposition == DispositionFix || g.Disposition == DispositionClarify || g.Disposition == DispositionVerify
+}
+
 // NeedsAttention reports whether the group still needs triage or work.
 func (g CaptureGroup) NeedsAttention() bool {
-	open := g.Disposition == DispositionNew || g.Disposition == DispositionFix || g.Disposition == DispositionVerify
+	open := g.Disposition == DispositionNew || g.needsWork()
 	return open || g.CameBack()
 }
 
@@ -93,35 +104,33 @@ func (g CaptureGroup) NeedsAttention() bool {
 // captures and returns the groups, most recently seen first. Events that name
 // an unknown capture are ignored.
 func GroupCaptures(captures []Capture, events []TriageEvent) []CaptureGroup {
-	// parent links each capture to the capture that its group is named after.
-	// Only a group head is ever linked, and never to a member of its own
-	// group, so the links cannot form a cycle.
-	parent := make(map[string]string, len(captures))
+	// groupOf maps each capture to the capture that its group is named after.
+	groupOf := make(map[string]string, len(captures))
 	for _, capture := range captures {
-		parent[capture.ID] = capture.ID
-	}
-	head := func(id string) string {
-		for parent[id] != id {
-			id = parent[id]
-		}
-		return id
+		groupOf[capture.ID] = capture.ID
 	}
 	decisions := make(map[string]CaptureGroup)
 	for _, event := range events {
-		if _, known := parent[event.ID]; !known {
+		if _, known := groupOf[event.ID]; !known {
 			continue
 		}
-		if _, known := parent[event.Group]; known {
-			from, to := head(event.ID), head(event.Group)
+		if event.Split {
+			splitCapture(captures, groupOf, decisions, event.ID)
+		} else if _, known := groupOf[event.Group]; known {
+			from, to := groupOf[event.ID], groupOf[event.Group]
 			if from != to {
-				parent[from] = to
+				for id, group := range groupOf {
+					if group == from {
+						groupOf[id] = to
+					}
+				}
 				delete(decisions, from)
 			}
 		}
 		if event.Disposition == "" {
 			continue
 		}
-		id := head(event.ID)
+		id := groupOf[event.ID]
 		decision := decisions[id]
 		decision.Disposition, decision.DecidedAt = event.Disposition, event.At
 		if event.Priority != 0 {
@@ -139,7 +148,7 @@ func GroupCaptures(captures []Capture, events []TriageEvent) []CaptureGroup {
 	groups := make(map[string]*CaptureGroup)
 	var order []string
 	for _, capture := range captures {
-		id := head(capture.ID)
+		id := groupOf[capture.ID]
 		group, ok := groups[id]
 		if !ok {
 			decision := decisions[id]
@@ -164,13 +173,42 @@ func GroupCaptures(captures []Capture, events []TriageEvent) []CaptureGroup {
 	return result
 }
 
+// splitCapture takes one capture out of its group. The capture becomes a
+// group of its own with no decision. When the group was named after that
+// capture, the other members keep the decision, and their group is named after
+// the first of them in the log.
+func splitCapture(captures []Capture, groupOf map[string]string, decisions map[string]CaptureGroup, id string) {
+	if groupOf[id] != id {
+		groupOf[id] = id
+		return
+	}
+	next := ""
+	for _, capture := range captures {
+		if capture.ID == id || groupOf[capture.ID] != id {
+			continue
+		}
+		if next == "" {
+			next = capture.ID
+		}
+		groupOf[capture.ID] = next
+	}
+	if next == "" {
+		return
+	}
+	if decision, decided := decisions[id]; decided {
+		decisions[next] = decision
+	}
+	delete(decisions, id)
+}
+
 // RankFixQueue returns the groups that need work, most urgent first: groups
 // that came back, then priority, then number of repeats, then recency. A group
-// needs work when it has the disposition fix or verify, or when it came back.
+// needs work when it has the disposition fix, clarify or verify, or when it
+// came back.
 func RankFixQueue(groups []CaptureGroup) []CaptureGroup {
 	var queue []CaptureGroup
 	for _, group := range groups {
-		if group.Disposition == DispositionFix || group.Disposition == DispositionVerify || group.CameBack() {
+		if group.needsWork() || group.CameBack() {
 			queue = append(queue, group)
 		}
 	}

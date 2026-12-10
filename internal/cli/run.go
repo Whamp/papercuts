@@ -352,6 +352,10 @@ func runTriage(args []string, system System) (string, error) {
 			positional = append(positional, argument)
 			continue
 		}
+		if argument == "--split" {
+			event.Split = true
+			continue
+		}
 		if index+1 >= len(args) {
 			return "", usagef("triage: %s requires a value", argument)
 		}
@@ -374,8 +378,8 @@ func runTriage(args []string, system System) (string, error) {
 			return "", usagef("triage: unknown option %q", argument)
 		}
 	}
-	if len(positional) == 0 || len(positional) > 2 || (len(positional) == 1 && event.Group == "") {
-		return "", usagef("triage: use 'papercuts triage <id> <disposition>' or 'papercuts triage <id> --group <id>'")
+	if len(positional) == 0 || len(positional) > 2 || (len(positional) == 1 && event.Group == "" && !event.Split) || (event.Split && event.Group != "") {
+		return "", usagef("triage: use 'papercuts triage <id> <disposition>', 'papercuts triage <id> --group <id>' or 'papercuts triage <id> --split'")
 	}
 	store, err := openStore(system)
 	if err != nil {
@@ -394,6 +398,9 @@ func runTriage(args []string, system System) (string, error) {
 			return "", err
 		}
 		result += " grouped under " + event.Group
+	}
+	if event.Split {
+		result += " split from its group"
 	}
 	if len(positional) == 2 {
 		if event.Disposition, err = papercuts.ParseDisposition(positional[1]); err != nil {

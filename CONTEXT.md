@@ -25,7 +25,7 @@ A set of captures that report the same friction. The group is named after one of
 _Avoid_: Cluster, duplicate
 
 **Disposition**:
-The triage decision for a group: fix, verify, mitigated, fixed, stale or noise. A group without a decision is new.
+The triage decision for a group: fix, clarify, verify, mitigated, fixed, stale or noise. A group without a decision is new.
 _Avoid_: Status, resolution
 
 **Came back**:
@@ -33,7 +33,7 @@ The state of a group that was closed as fixed, mitigated or stale and then got a
 _Avoid_: Regression, reopened
 
 **Queue**:
-The ranked list of groups that need work: each group that came back, and each group with the disposition fix or verify.
+The ranked list of groups that need work: each group that came back, and each group with the disposition fix, clarify or verify.
 _Avoid_: Backlog
 
 **Guidance**:

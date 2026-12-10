@@ -129,6 +129,7 @@ func TestInvalidCommandsFailWithoutWriting(t *testing.T) {
 		{name: "missing flag value", args: []string{"capture", "text", "--severity"}, wantCode: 2, wantStderr: "requires a value"},
 		{name: "unknown disposition", args: []string{"triage", "abc", "wontfix"}, wantCode: 2, wantStderr: "no capture has an ID"},
 		{name: "show without ID", args: []string{"show"}, wantCode: 2, wantStderr: "one capture ID"},
+		{name: "split together with group", args: []string{"triage", "abc", "--split", "--group", "def"}, wantCode: 2, wantStderr: "--split"},
 		{name: "queue with a bad count", args: []string{"queue", "-n", "0"}, wantCode: 2, wantStderr: "-n <count>"},
 		{name: "import of missing file", args: []string{"import", "/does/not/exist.md"}, wantCode: 1, wantStderr: "import"},
 	}
@@ -186,6 +187,14 @@ func TestTriageLoopGroupsRanksAndFlagsFrictionThatCameBack(t *testing.T) {
 	}
 	if got := s.mustRun("list", "--all"); strings.Count(got, "\n") != 3 {
 		t.Errorf("list --all = %q, want three groups", got)
+	}
+
+	if got := s.mustRun("triage", again, "clarify", "--split", "--note", "say so in the skill"); !strings.Contains(got, "split from its group") {
+		t.Errorf("triage --split = %q, want confirmation of the split", got)
+	}
+	queue = s.mustRun("queue")
+	if strings.Contains(queue, "CAME BACK") || !strings.Contains(queue, again+"  clarify") || strings.Count(s.mustRun("list", "--all"), "\n") != 4 {
+		t.Errorf("queue after the split = %q, want the split capture as its own clarify group and the skills group closed again", queue)
 	}
 }
 

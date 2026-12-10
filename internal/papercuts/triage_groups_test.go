@@ -96,6 +96,42 @@ func TestGroupCapturesJoinsGroupsOnceWhenLinksPointBothWays(t *testing.T) {
 	}
 }
 
+func TestGroupCapturesSplitsACaptureOutOfItsGroup(t *testing.T) {
+	t.Parallel()
+	captures := []Capture{{ID: "a", At: day(1)}, {ID: "b", At: day(2)}, {ID: "c", At: day(3)}}
+	merged := []TriageEvent{
+		{At: day(4), ID: "b", Group: "a"},
+		{At: day(4), ID: "c", Group: "a"},
+		{At: day(5), ID: "a", Disposition: DispositionFix, Note: "kept"},
+	}
+	tests := []struct {
+		name, split string
+		want        map[string]Disposition
+		wantMembers map[string]int
+	}{
+		{name: "a member leaves", split: "c", want: map[string]Disposition{"a": DispositionFix, "c": DispositionNew}, wantMembers: map[string]int{"a": 2, "c": 1}},
+		{name: "the capture that names the group leaves", split: "a", want: map[string]Disposition{"b": DispositionFix, "a": DispositionNew}, wantMembers: map[string]int{"b": 2, "a": 1}},
+	}
+	for _, test := range tests {
+		groups := GroupCaptures(captures, append(append([]TriageEvent{}, merged...), TriageEvent{At: day(6), ID: test.split, Split: true}))
+		if len(groups) != len(test.want) {
+			t.Errorf("%s: GroupCaptures() returned groups %v, want %d groups", test.name, groupIDs(groups), len(test.want))
+		}
+		for _, group := range groups {
+			if group.Disposition != test.want[group.ID] || len(group.Captures) != test.wantMembers[group.ID] {
+				t.Errorf("%s: group %s = %s with %d captures, want %s with %d", test.name, group.ID, group.Disposition, len(group.Captures), test.want[group.ID], test.wantMembers[group.ID])
+			}
+			if group.Disposition == DispositionFix && group.Note != "kept" {
+				t.Errorf("%s: group %s lost its note", test.name, group.ID)
+			}
+		}
+	}
+	alone := GroupCaptures(captures[:1], []TriageEvent{{At: day(2), ID: "a", Disposition: DispositionNoise}, {At: day(3), ID: "a", Split: true}})
+	if alone[0].Disposition != DispositionNoise {
+		t.Errorf("split of a capture that has no group changed its decision to %s, want noise", alone[0].Disposition)
+	}
+}
+
 func TestRankFixQueueOrder(t *testing.T) {
 	t.Parallel()
 	captures := []Capture{
@@ -115,9 +151,10 @@ func TestRankFixQueueOrder(t *testing.T) {
 		{At: day(9), ID: "regressed-2", Group: "regressed"},
 		{At: day(9), ID: "mitigated", Disposition: DispositionMitigated},
 		{At: day(4), ID: "check", Disposition: DispositionVerify},
+		{At: day(4), ID: "untriaged", Disposition: DispositionClarify, Priority: 3},
 	}
 	got := groupIDs(RankFixQueue(GroupCaptures(captures, events)))
-	want := []string{"regressed", "p1", "repeat", "default-new", "default-old", "check", "p3"}
+	want := []string{"regressed", "p1", "repeat", "default-new", "default-old", "check", "untriaged", "p3"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("RankFixQueue() = %v, want %v", got, want)
 	}
@@ -125,7 +162,7 @@ func TestRankFixQueueOrder(t *testing.T) {
 
 func TestParseDisposition(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"fix", "verify", "mitigated", "fixed", "stale", "noise"} {
+	for _, value := range []string{"fix", "clarify", "verify", "mitigated", "fixed", "stale", "noise"} {
 		if got, err := ParseDisposition(value); err != nil || string(got) != value {
 			t.Errorf("ParseDisposition(%q) = %q, %v; want %q, nil", value, got, err, value)
 		}

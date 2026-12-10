@@ -39,17 +39,31 @@ A group is a set of captures that report the same friction. A triage decision ap
 | Disposition | Meaning |
 | --- | --- |
 | `fix` | Needs a fix or a safeguard. |
+| `clarify` | Nothing is broken. Agents need an instruction or a corrected document. |
 | `verify` | Needs a named check before a decision. |
 | `mitigated` | A workaround or guidance exists, and no fix is planned. |
 | `fixed` | Was fixed. |
 | `stale` | The tool or setup is no longer in use. |
 | `noise` | Not friction: a corrected own mistake or an expected failure. |
 
-`papercuts queue` shows the groups with the disposition `fix` or `verify` and each group that came back. It ranks the groups that came back first, then by priority (1 is the highest, 2 is the default), then by the number of repeats, then by the most recent capture.
+`papercuts queue` shows the groups with the disposition `fix`, `clarify` or `verify` and each group that came back. It ranks the groups that came back first, then by priority (1 is the highest, 2 is the default), then by the number of repeats, then by the most recent capture.
 
 A group that is `fixed`, `mitigated` or `stale` is closed. When a capture that is newer than that decision joins the group, the group shows `CAME BACK` and moves to the top of the queue. This is how Papercuts shows that friction came back. A `noise` group stays closed.
 
-`triage <id> --group <other id>` merges the group of the first capture into the group of the second, and the decision of the second group stays. A later decision keeps the priority, note and reference of the group unless the command gives new values.
+`triage <id> --group <other id>` merges the group of the first capture into the group of the second, and the decision of the second group stays. A later decision keeps the priority, note and reference of the group unless the command gives new values. `triage <id> --split` takes a capture out of its group, to correct a wrong merge.
+
+## A weekly triage
+
+A capture tells you what got in the way of an agent. It does not tell you whose fault that was. In practice many captures are not defects: the agent lacked context, an instruction was unclear, or the tool is not yours to fix. Decide that at triage, not at capture time.
+
+We recommend a triage once a week, by a person or by an agent that recommends and asks:
+
+1. Run `papercuts list`. Join each repeat to its group with `triage <id> --group <id>`.
+2. For each new group, check three things before a decision. Is the tool still in use? Is it yours to change? Did your own instructions lead the agent there?
+3. Choose `fix`, `clarify`, or a closed disposition, and write the next step in `--note`.
+4. Read `papercuts queue`. A group marked `CAME BACK` means that an earlier fix or clarification did not hold.
+
+If an agent does the triage, let it propose the decisions and ask you where it cannot tell a defect from a misunderstanding. Keep your answers as examples for the next run. Let it change tools or instructions on its own only when you agree with its proposals most of the time.
 
 ## Data
 
