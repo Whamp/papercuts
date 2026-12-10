@@ -194,7 +194,7 @@ jobs:
           install -m 0755 "$previous" "$installed"
           project=$(mktemp -d)
           cd "$project"
-          "$installed" init --no-agents
+          export PAPERCUTS_DIR="$project/store"
           "$installed" capture --severity low "before release upgrade"
 
           install -m 0755 "$GITHUB_WORKSPACE/smoke/papercuts" "$installed"
@@ -205,8 +205,8 @@ jobs:
           "$installed" version | grep -F "papercuts $previous_version"
           rm "$installed" "$previous"
           test ! -e "$installed"
-          grep -F '> before release upgrade' PAPERCUTS.md
-          grep -F '> after release upgrade' PAPERCUTS.md
+          grep -F 'before release upgrade' "$PAPERCUTS_DIR/captures.jsonl"
+          grep -F 'after release upgrade' "$PAPERCUTS_DIR/captures.jsonl"
       - name: Smoke Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -242,7 +242,8 @@ jobs:
           $project = Join-Path $env:RUNNER_TEMP "papercuts-smoke"
           New-Item -ItemType Directory -Force -Path $project | Out-Null
           Push-Location $project
-          & $installed init --no-agents
+          $env:PAPERCUTS_DIR = Join-Path $project 'store'
+          $captures = Join-Path $env:PAPERCUTS_DIR 'captures.jsonl'
           & $installed capture --severity low "before release upgrade"
 
           Copy-Item -Force "$env:GITHUB_WORKSPACE\smoke\papercuts.exe" $installed
@@ -255,10 +256,10 @@ jobs:
           if ($version -notlike "papercuts $previousVersion*") { throw "rollback failed: $version" }
           Remove-Item $installed, $previous
           if (Test-Path $installed) { throw "uninstall failed" }
-          if (-not (Select-String -Path PAPERCUTS.md -SimpleMatch '> before release upgrade' -Quiet)) {
+          if (-not (Select-String -Path $captures -SimpleMatch 'before release upgrade' -Quiet)) {
             throw "pre-upgrade capture not found after uninstall"
           }
-          if (-not (Select-String -Path PAPERCUTS.md -SimpleMatch '> after release upgrade' -Quiet)) {
+          if (-not (Select-String -Path $captures -SimpleMatch 'after release upgrade' -Quiet)) {
             throw "post-upgrade capture not found after uninstall"
           }
           Pop-Location

@@ -1,25 +1,75 @@
 # Papercuts
 
-`papercuts` gives coding agents a place to record workflow friction they would otherwise silently push through. Agents use the capture command while working; humans install the CLI and review its Markdown logs.
+`papercuts` gives coding agents one command to record the friction that they meet while they do other work: a tool that fails, a document that misleads, an environment that forces a workaround. It then gives the person or agent who maintains that environment a ranked queue of what to fix, and it reports when fixed friction comes back.
 
-Papercuts is not a manual journaling tool. It is also not a product bug tracker or feature-request system. Send product bugs and feature requests to the product's issue tracker.
+Papercuts is not a product bug tracker. Send product bugs and feature requests to the product's issue tracker.
 
 ## Quick start
 
-After installing `papercuts`, run this once from the project root:
+Install `papercuts` (see [Install](#install)). No other setup is necessary. An agent records friction from any directory:
 
 ```sh
-papercuts init --project --agents
+papercuts "RELEASING.md: 'make release' fails with 'no rule to make target'. Did instead: ran scripts/release.sh. Check: correct the document or add the target."
 ```
 
-This command creates `PAPERCUTS.md` and adds capture instructions to `AGENTS.md`. An agent that follows `AGENTS.md` can then record friction as it works:
+Agents record friction only if their instructions tell them to. Add the output of `papercuts guidance` to the instructions that your agents always load, such as a global `AGENTS.md` or `CLAUDE.md`:
+
+> When a tool, document or environment fails, misleads you or forces a workaround, record it at once, then continue: `papercuts "<tool>: <exact command> -> <what went wrong>. Did instead: <workaround>. Check: <what to verify or fix>"`. Skip your own typos and expected test failures.
+
+## What a capture contains
+
+A capture is one description of one instance of friction. A good capture lets a reader who has no other context name three things: the component, the exact action that failed, and the next check. The template in the guidance asks for these three things.
+
+Papercuts adds the facts that an agent often reports wrongly or not at all: the time, the working directory, the host name, and the agent runtime, session and model when the environment shows them (Pi, Claude Code and Codex). Each capture gets a stable ID of eight hexadecimal digits.
+
+Do not put a secret value in a capture.
+
+## Review and triage
 
 ```sh
-papercuts capture --severity low \
-  "The formatter required an undocumented working directory."
+papercuts list                 # groups that need attention
+papercuts show 2bc412b4        # one capture, its group and its triage decision
+papercuts triage 2bc412b4 fix --priority 1 --note "refuse a base that is not a branch"
+papercuts triage 9f0c11aa --group 2bc412b4   # a repeat of the same friction
+papercuts queue                # ranked work queue
 ```
 
-Review the accumulated observations in `PAPERCUTS.md`. Each entry includes a UTC timestamp, severity, and description.
+A group is a set of captures that report the same friction. A triage decision applies to the whole group. The dispositions are:
+
+| Disposition | Meaning |
+| --- | --- |
+| `fix` | Needs a fix or a safeguard. |
+| `verify` | Needs a named check before a decision. |
+| `mitigated` | A workaround or guidance exists, and no fix is planned. |
+| `fixed` | Was fixed. A later capture in the group is a regression. |
+| `stale` | The tool or setup is no longer in use. |
+| `noise` | Not friction: a corrected own mistake or an expected failure. |
+
+`papercuts queue` shows the groups with the disposition `fix` or `verify` and each group that regressed. It ranks regressions first, then by priority (1 is the highest, 2 is the default), then by the number of repeats, then by the most recent capture.
+
+When a capture joins a group that is marked `fixed`, the group shows `REGRESSED` and moves to the top of the queue. This is how Papercuts shows that friction came back.
+
+## Data
+
+Papercuts keeps two append-only files in one directory, `~/.papercuts` by default. Set `PAPERCUTS_DIR` to use a different directory.
+
+| File | Content |
+| --- | --- |
+| `captures.jsonl` | One JSON object per capture. |
+| `triage.jsonl` | One JSON object per triage decision. The current state is the result of all decisions in order. |
+
+Each command appends one complete line with a single write and syncs the file, so agents can capture at the same time without a lock. Papercuts creates the directory and the files on first use, readable only by the owner. Papercuts never rewrites or deletes a line.
+
+Papercuts targets local filesystems on Linux, macOS, and Windows. Append behavior on network, FUSE, and cloud-synced filesystems depends on that filesystem and is not guaranteed.
+
+## Upgrade from v0.1.0
+
+Version 0.2 replaces the Markdown logs with the store above. It does not change or delete a v0.1.0 log.
+
+- Commands written for v0.1.0 still record the friction: `papercuts capture --severity <level> [--global|--project] [--reporter <label>] [--model <name>] [--stdin] "<text>"`. Severity, reporter and model are stored when given. They are no longer necessary.
+- There is one store for all directories. `--global`, `--project`, `--global-path` and `PAPERCUTS_GLOBAL_PATH` have no effect.
+- `papercuts init` does nothing and succeeds. Papercuts no longer writes to `AGENTS.md`; use `papercuts guidance`.
+- To bring old captures into the store, run `papercuts import <path to PAPERCUTS.md>` for each old log. You can repeat the command safely: a capture that is already present is not added again.
 
 ## Install
 
@@ -73,81 +123,11 @@ Developers with Go 1.24 or newer can install a pinned version directly:
 go install github.com/Whamp/papercuts/cmd/papercuts@v0.1.0
 ```
 
-## Project setup
-
-Papercuts uses the command's exact working directory as project scope. It does not inspect Git or search parent directories.
-
-For interactive setup, run:
-
-```sh
-papercuts init
-```
-
-In a terminal, Papercuts shows the exact agent guidance and asks before changing `AGENTS.md`. Non-terminal runs skip `AGENTS.md` integration unless you pass `--agents`. To create only the log, run:
-
-```sh
-papercuts init --project --no-agents
-```
-
-Papercuts manages one `AGENTS.md` section bounded by `<!-- papercuts:begin -->` and `<!-- papercuts:end -->`. It preserves bytes outside that section and rejects ambiguous or malformed markers.
-
-## What agents capture
-
-An agent captures one concrete instance of friction encountered while pursuing another task. Every capture requires a severity and a description:
-
-```sh
-papercuts capture --severity low \
-  "The formatter required an undocumented working directory."
-```
-
-Use `--stdin` for multiline input. Papercuts reads stdin only when the agent passes this flag:
-
-```sh
-cat <<'EOF' | papercuts capture --severity medium --stdin --reporter agent --model gpt-5-codex
-The root-relative test path failed because the test runner started in apps/web.
-Running the command from apps/web completed the task.
-EOF
-```
-
-Choose the highest severity that applies:
-
-- `low`: an avoidable detour that did not change the approach or reduce confidence
-- `medium`: meaningful rework, repeated attempts, a workaround, a changed approach, or reduced confidence
-- `high`: blocked work, required intervention, or credible risk of a wrong, destructive, or insecure result
-
-Agents should capture fatal and non-fatal friction, then continue safe work when possible. They should stop unsafe work rather than continue merely to record it. Captures must never contain secrets.
-
-## Global log
-
-Agents use global scope for friction outside the current project or in shared tooling:
-
-```sh
-papercuts init --global --no-agents
-papercuts capture --global --severity medium \
-  "The shared tool returned stale documentation links."
-```
-
-The default global log is `~/.papercuts/PAPERCUTS.md`, based on the operating system's user-home directory. Override it for one invocation or through the environment:
-
-```sh
-papercuts init --global --global-path /absolute/path/PAPERCUTS.md --no-agents
-PAPERCUTS_GLOBAL_PATH=/absolute/path/PAPERCUTS.md \
-  papercuts capture --global --severity low "The shared tool required a workaround."
-```
-
-`--global-path` takes precedence over `PAPERCUTS_GLOBAL_PATH`. Overrides must be absolute paths. Papercuts does not expand `~` or environment references in override values.
-
-## Storage and concurrency
-
-Papercuts writes UTF-8 Markdown and preserves capture order. It locks the selected log, appends one complete entry, syncs it, and releases the lock. It rejects symbolic links and non-regular targets. It creates no lock sidecars.
-
-Papercuts targets local filesystems on Linux, macOS, and Windows. Locking and durability on network, FUSE, cloud-synced, and other unusual filesystems depend on that filesystem and are not guaranteed.
-
 ## Upgrade, rollback, and uninstall
 
-Stop running Papercuts commands, then rerun the installer to upgrade. Set `PAPERCUTS_VERSION` to a previously published version to roll back. The installer verifies the selected archive before replacing the executable, and published versions are immutable.
+Rerun the installer to upgrade. Set `PAPERCUTS_VERSION` to a previously published version to roll back. The installer verifies the selected archive before it replaces the executable, and published versions are immutable. A v0.1.0 executable does not read the v0.2 store.
 
-To uninstall, delete the executable. Papercuts leaves project and global logs in place. Delete those logs separately only when you intend to delete their contents.
+To uninstall, delete the executable. Papercuts leaves the store in place. Delete the store separately only when you intend to delete its contents.
 
 ## Develop
 
@@ -171,4 +151,4 @@ Build the command:
 go build ./cmd/papercuts
 ```
 
-The release pipeline compiles Linux, macOS, and Windows binaries for `amd64` and `arm64`. Native CI executes filesystem-lock and atomic-replacement tests on each operating system; cross-compilation alone does not prove those semantics.
+The release pipeline compiles Linux, macOS, and Windows binaries for `amd64` and `arm64`. Native CI runs the concurrent-append test and the command smoke test on each operating system; cross-compilation alone does not prove those semantics.

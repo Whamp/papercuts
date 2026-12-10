@@ -2,325 +2,246 @@ package cli
 
 import (
 	"bytes"
-	"context"
-	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Whamp/papercuts/internal/buildinfo"
 	"github.com/Whamp/papercuts/internal/papercuts"
 )
 
-type recordingOperations struct {
-	captureRequest  papercuts.CaptureRequest
-	captureResult   papercuts.CaptureResult
-	captureErr      error
-	initializeCalls int
-	initializeReq   papercuts.InitializeRequest
-	initializeRes   papercuts.InitializeResult
-	initializeErr   error
-	guidanceCalls   int
-	guidanceReq     papercuts.GuidanceRequest
-	guidanceRes     papercuts.GuidanceResult
-	guidanceErr     error
+// sandbox runs commands against a store directory that does not exist yet,
+// with a clock that advances one hour per reading.
+type sandbox struct {
+	t     *testing.T
+	env   map[string]string
+	clock time.Time
 }
 
-func (o *recordingOperations) Capture(_ context.Context, request papercuts.CaptureRequest) (papercuts.CaptureResult, error) {
-	o.captureRequest = request
-	return o.captureResult, o.captureErr
+func newSandbox(t *testing.T) *sandbox {
+	t.Helper()
+	return &sandbox{t: t, env: map[string]string{"PAPERCUTS_DIR": filepath.Join(t.TempDir(), "fresh", "store")}, clock: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 }
 
-func (o *recordingOperations) InitializeLog(_ context.Context, request papercuts.InitializeRequest) (papercuts.InitializeResult, error) {
-	o.initializeCalls++
-	o.initializeReq = request
-	return o.initializeRes, o.initializeErr
+func (s *sandbox) run(stdin string, args ...string) (stdout, stderr string, code int) {
+	s.t.Helper()
+	var out, errOut bytes.Buffer
+	system := System{
+		Now:         func() time.Time { s.clock = s.clock.Add(time.Hour); return s.clock },
+		LookupEnv:   func(key string) (string, bool) { value, ok := s.env[key]; return value, ok },
+		UserHomeDir: func() (string, error) { return "/home/dev", nil },
+		Getwd:       func() (string, error) { return "/work/any/directory", nil },
+		Hostname:    func() (string, error) { return "testhost", nil },
+	}
+	code = Run(args, IO{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut}, system, buildinfo.Info{Version: "v0.2.0"})
+	return out.String(), errOut.String(), code
 }
 
-func (o *recordingOperations) IntegrateGuidance(_ context.Context, request papercuts.GuidanceRequest) (papercuts.GuidanceResult, error) {
-	o.guidanceCalls++
-	o.guidanceReq = request
-	return o.guidanceRes, o.guidanceErr
-}
-
-func TestRunCapturesOneProjectPapercut(t *testing.T) {
-	t.Parallel()
-
-	severity, err := papercuts.ParseSeverity("medium")
+func (s *sandbox) captures() []papercuts.Capture {
+	s.t.Helper()
+	captures, err := papercuts.Store{Dir: s.env["PAPERCUTS_DIR"]}.Captures()
 	if err != nil {
-		t.Fatalf("ParseSeverity() returned error: %v", err)
+		s.t.Fatalf("Captures() returned error: %v", err)
 	}
-	operations := &recordingOperations{captureResult: papercuts.CaptureResult{
-		Scope:    papercuts.ProjectScope,
-		Path:     "/work/PAPERCUTS.md",
-		Severity: severity,
-		Effect:   papercuts.EffectDurable,
-	}}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{
-		"capture", "--severity", "medium", "The test command required an undocumented working directory.",
-	}, IO{
-		Stdin:  bytes.NewBufferString("ignored"),
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
+	return captures
+}
 
-	if exitCode != 0 {
-		t.Errorf("Run() exit code = %d, want 0", exitCode)
+func (s *sandbox) mustRun(args ...string) string {
+	s.t.Helper()
+	stdout, stderr, code := s.run("", args...)
+	if code != 0 {
+		s.t.Fatalf("papercuts %q exited %d: %s", args, code, stderr)
 	}
-	wantStdout := "Captured medium project papercut in /work/PAPERCUTS.md\n"
-	if stdout.String() != wantStdout {
-		t.Errorf("Run(capture project) stdout = %q, want %q", stdout.String(), wantStdout)
+	return stdout
+}
+
+func TestFirstCaptureCommandSucceedsWithoutSetup(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, stdin, wantText string
+		args                  []string
+		want                  papercuts.Capture
+	}{
+		{name: "bare quoted text", args: []string{"lane: 'lane merge' deleted my cwd. Check: lane merge"}, wantText: "lane: 'lane merge' deleted my cwd. Check: lane merge"},
+		{name: "bare unquoted words", args: []string{"formatter", "needs", "an", "undocumented", "cwd"}, wantText: "formatter needs an undocumented cwd"},
+		{name: "v0.1.0 global form", args: []string{"capture", "--global", "--severity", "medium", "--reporter", "pi", "--model", "gpt-6.2-sol", "old habit"}, wantText: "old habit", want: papercuts.Capture{Severity: "medium", Reporter: "pi", Model: "gpt-6.2-sol"}},
+		{name: "v0.1.0 project form with equals", args: []string{"capture", "--project", "--severity=low", "x"}, wantText: "x", want: papercuts.Capture{Severity: "low"}},
+		{name: "v0.1.0 stdin form", args: []string{"capture", "--severity", "high", "--stdin"}, stdin: "line one\nline two\n", wantText: "line one\nline two", want: papercuts.Capture{Severity: "high"}},
+		{name: "dash reads stdin", args: []string{"capture", "-"}, stdin: "from a pipe", wantText: "from a pipe"},
+		{name: "flags before bare text", args: []string{"--severity", "low", "bare text after a flag"}, wantText: "bare text after a flag", want: papercuts.Capture{Severity: "low"}},
+		{name: "text after double dash", args: []string{"capture", "--", "--help is the text"}, wantText: "--help is the text"},
 	}
-	if stderr.Len() != 0 {
-		t.Errorf("Run() stderr = %q, want empty", stderr.String())
-	}
-	if operations.captureRequest.Description != "The test command required an undocumented working directory." || operations.captureRequest.Severity.String() != "medium" {
-		t.Errorf("Capture() request = %#v, want medium request with reviewed project description", operations.captureRequest)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.env["CODEX_THREAD_ID"] = "thread-7"
+			stdout, stderr, code := s.run(test.stdin, test.args...)
+			if code != 0 {
+				t.Fatalf("papercuts %q exited %d, stderr %q; want 0", test.args, code, stderr)
+			}
+			got := s.captures()
+			if len(got) != 1 {
+				t.Fatalf("store holds %d captures after papercuts %q, want 1", len(got), test.args)
+			}
+			if !strings.Contains(stdout, "Captured "+got[0].ID) {
+				t.Errorf("stdout = %q, want it to confirm capture %s", stdout, got[0].ID)
+			}
+			test.want.ID, test.want.At, test.want.Text = got[0].ID, got[0].At, test.wantText
+			test.want.Dir, test.want.Host, test.want.Runtime, test.want.Session = "/work/any/directory", "testhost", "codex", "thread-7"
+			if test.want.Model == "" {
+				test.want.Model = got[0].Model
+			}
+			if got[0] != test.want {
+				t.Errorf("capture = %+v, want %+v", got[0], test.want)
+			}
+		})
 	}
 }
 
-func TestRunReadsMultilineInputOnlyWithExplicitStdin(t *testing.T) {
+func TestInitFromOldHabitSucceedsAndWritesNothing(t *testing.T) {
 	t.Parallel()
+	s := newSandbox(t)
+	stdout, stderr, code := s.run("", "init", "--project", "--no-agents")
+	if code != 0 || !strings.Contains(stdout, "No setup is needed") || stderr != "" {
+		t.Errorf("papercuts init = code %d, stdout %q, stderr %q; want code 0 and a note that no setup is needed", code, stdout, stderr)
+	}
+	if got := s.captures(); len(got) != 0 {
+		t.Errorf("store holds %d captures after init, want 0", len(got))
+	}
+}
 
-	severity, err := papercuts.ParseSeverity("high")
+func TestInvalidCommandsFailWithoutWriting(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, wantStderr string
+		args             []string
+		wantCode         int
+	}{
+		{name: "mistyped command", args: []string{"status"}, wantCode: 2, wantStderr: "to record friction run: papercuts"},
+		{name: "empty text", args: []string{"capture", "  "}, wantCode: 2, wantStderr: "capture text is empty"},
+		{name: "unknown capture option", args: []string{"capture", "--tag", "x", "some text"}, wantCode: 2, wantStderr: "unknown option"},
+		{name: "missing flag value", args: []string{"capture", "text", "--severity"}, wantCode: 2, wantStderr: "requires a value"},
+		{name: "unknown disposition", args: []string{"triage", "abc", "wontfix"}, wantCode: 2, wantStderr: "no capture has an ID"},
+		{name: "show without ID", args: []string{"show"}, wantCode: 2, wantStderr: "one capture ID"},
+		{name: "import of missing file", args: []string{"import", "/does/not/exist.md"}, wantCode: 1, wantStderr: "import"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			stdout, stderr, code := s.run("", test.args...)
+			if code != test.wantCode || !strings.Contains(stderr, test.wantStderr) || stdout != "" {
+				t.Errorf("papercuts %q = code %d, stdout %q, stderr %q; want code %d and stderr containing %q", test.args, code, stdout, stderr, test.wantCode, test.wantStderr)
+			}
+			if got := s.captures(); len(got) != 0 {
+				t.Errorf("store holds %d captures after a failed command, want 0", len(got))
+			}
+		})
+	}
+}
+
+func TestTriageLoopGroupsRanksAndFlagsRegressions(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.mustRun("skills: 'skills update --help' ran the update")
+	s.mustRun("lane: 'lane merge' deleted my cwd")
+	s.mustRun("my own typo in a path")
+	captures := s.captures()
+	skills, lane, typo := captures[0].ID, captures[1].ID, captures[2].ID
+
+	if got := s.mustRun("list"); strings.Count(got, "\n") != 3 || !strings.Contains(got, "new") {
+		t.Fatalf("list before triage = %q, want three new groups", got)
+	}
+	s.mustRun("triage", typo, "noise")
+	s.mustRun("triage", lane, "fix", "--priority", "1", "--note", "refuse to delete cwd")
+	s.mustRun("triage", skills[:5], "fixed", "--ref", "https://example.invalid/pr/1")
+	if got := s.mustRun("queue"); !strings.HasPrefix(got, " 1. "+lane) || strings.Contains(got, skills) || !strings.Contains(got, "note: refuse to delete cwd") {
+		t.Errorf("queue = %q, want only the lane group with its note", got)
+	}
+	if got := s.mustRun("list"); strings.Contains(got, typo) || strings.Contains(got, skills) {
+		t.Errorf("list = %q, want noise and fixed groups hidden", got)
+	}
+
+	s.mustRun("skills: update --help ran the update again")
+	again := s.captures()[3].ID
+	if got := s.mustRun("triage", again, "--group", skills); !strings.Contains(got, "grouped under "+skills) {
+		t.Errorf("triage --group = %q, want confirmation of the group", got)
+	}
+	queue := s.mustRun("queue")
+	if !strings.HasPrefix(queue, " 1. "+skills) || !strings.Contains(queue, "REGRESSED") || !strings.Contains(queue, "x2") {
+		t.Errorf("queue after the friction came back = %q, want the regressed skills group first with 2 captures", queue)
+	}
+	show := s.mustRun("show", again)
+	for _, want := range []string{"group: " + skills + " (2 captures)", "status: REGRESSED", "ref: https://example.invalid/pr/1", "same group: " + skills} {
+		if !strings.Contains(show, want) {
+			t.Errorf("show = %q, want it to contain %q", show, want)
+		}
+	}
+	if got := s.mustRun("list", "--all"); strings.Count(got, "\n") != 3 {
+		t.Errorf("list --all = %q, want three groups", got)
+	}
+}
+
+func TestImportOfLegacyLogIsRepeatable(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	const legacy = "../../testdata/legacy-v0.1.0-log.md"
+	if got := s.mustRun("import", legacy); !strings.Contains(got, "Imported 3 captures") {
+		t.Errorf("first import = %q, want 3 imported", got)
+	}
+	if got := s.mustRun("import", legacy); !strings.Contains(got, "Imported 0 captures") || !strings.Contains(got, "3 were already present") {
+		t.Errorf("second import = %q, want 0 imported and 3 already present", got)
+	}
+	if got := s.captures(); len(got) != 3 || got[1].Reporter != "pi" {
+		t.Errorf("store after two imports = %+v, want the 3 legacy captures once", got)
+	}
+}
+
+func TestGuidanceRowStaysShort(t *testing.T) {
+	t.Parallel()
+	if got := len(strings.Fields(GuidanceRow)); got > 50 {
+		t.Errorf("GuidanceRow has %d words, want at most 50", got)
+	}
+	s := newSandbox(t)
+	if got := s.mustRun("guidance"); got != GuidanceRow+"\n" {
+		t.Errorf("guidance = %q, want the guidance row", got)
+	}
+}
+
+func TestReviewedHelpArtifact(t *testing.T) {
+	t.Parallel()
+	const path = "../../testdata/cli-help.txt"
+	s := newSandbox(t)
+	got := "$ papercuts --help\n" + s.mustRun("--help") + "\n$ papercuts guidance\n" + s.mustRun("guidance") + "\n$ papercuts version\n" + s.mustRun("version")
+	if os.Getenv("PAPERCUTS_UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatalf("os.WriteFile() returned error: %v", err)
+		}
+	}
+	want, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("ParseSeverity() returned error: %v", err)
+		t.Fatalf("os.ReadFile() returned error: %v", err)
 	}
-	operations := &recordingOperations{captureResult: papercuts.CaptureResult{
-		Scope:    papercuts.GlobalScope,
-		Path:     "/var/papercuts.md",
-		Severity: severity,
-		Effect:   papercuts.EffectDurable,
-	}}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{
-		"capture", "--global", "--global-path", "/var/papercuts.md", "--severity", "high",
-		"--reporter", "agent", "--model", "gpt-5-codex", "--stdin",
-	}, IO{
-		Stdin:  bytes.NewBufferString("The first command failed.\nThe task is blocked.\n"),
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
+	if got != string(want) {
+		t.Errorf("reviewed help artifact changed; rerun with PAPERCUTS_UPDATE_GOLDEN=1 after review\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
 
-	if exitCode != 0 {
-		t.Errorf("Run() exit code = %d, want 0; stderr = %q", exitCode, stderr.String())
-	}
-	wantDescription := "The first command failed.\nThe task is blocked.\n"
-	if operations.captureRequest.Description != wantDescription {
-		t.Errorf("Capture(stdin) description = %q, want %q", operations.captureRequest.Description, wantDescription)
-	}
-	if !operations.captureRequest.Target.Global || operations.captureRequest.Target.GlobalPath == nil || *operations.captureRequest.Target.GlobalPath != "/var/papercuts.md" {
-		t.Errorf("Capture(stdin) target = %#v, want global path %q", operations.captureRequest.Target, "/var/papercuts.md")
-	}
-	if operations.captureRequest.Reporter == nil || *operations.captureRequest.Reporter != "agent" || operations.captureRequest.Model == nil || *operations.captureRequest.Model != "gpt-5-codex" {
-		gotReporter := "<nil>"
-		if operations.captureRequest.Reporter != nil {
-			gotReporter = *operations.captureRequest.Reporter
+func FuzzParseCaptureArgs(f *testing.F) {
+	f.Add("capture --severity low text")
+	f.Add("--global --stdin - -- --x")
+	f.Add("--model")
+	f.Fuzz(func(t *testing.T, line string) {
+		args := strings.Fields(line)
+		parsed, err := parseCaptureArgs(args)
+		if err != nil {
+			return
 		}
-		gotModel := "<nil>"
-		if operations.captureRequest.Model != nil {
-			gotModel = *operations.captureRequest.Model
+		if strings.Contains(parsed.text, "\n") {
+			t.Errorf("parseCaptureArgs(%q).text = %q, want words joined by spaces", args, parsed.text)
 		}
-		t.Errorf("Capture(stdin) attribution = reporter %q, model %q; want reporter %q, model %q", gotReporter, gotModel, "agent", "gpt-5-codex")
-	}
-}
-
-func TestRunInitNonInteractiveSkipsGuidanceWithoutReadingStdin(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{initializeRes: papercuts.InitializeResult{
-		Scope:      papercuts.ProjectScope,
-		Path:       "/work/PAPERCUTS.md",
-		AgentsPath: "/work/AGENTS.md",
-		State:      papercuts.InitializeCreated,
-		Effect:     papercuts.EffectDurable,
-	}}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"init"}, IO{
-		Stdin:  failingReader{},
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-
-	if exitCode != 0 {
-		t.Errorf("Run() exit code = %d, want 0; stderr = %q", exitCode, stderr.String())
-	}
-	want := "Initialized project papercuts log at /work/PAPERCUTS.md\nSkipped AGENTS.md integration\n"
-	if stdout.String() != want {
-		t.Errorf("Run() stdout = %q, want %q", stdout.String(), want)
-	}
-	if operations.initializeCalls != 1 || operations.guidanceCalls != 0 {
-		t.Errorf("Run(non-interactive init) calls = initialize %d, guidance %d; want initialize 1, guidance 0", operations.initializeCalls, operations.guidanceCalls)
-	}
-}
-
-func TestRunReportsTrimmedEmptyDescription(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{captureErr: &papercuts.ValidationError{
-		Field:  "description",
-		Reason: "is empty after trimming",
-	}}
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"capture", "--severity", "low", "   "}, IO{
-		Stdin:  failingReader{},
-		Stdout: &bytes.Buffer{},
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-	want := "papercuts: capture: description is empty after trimming\n"
-	if exitCode != 2 || stderr.String() != want {
-		t.Errorf("Run() = exit %d, stderr %q; want exit 2, stderr %q", exitCode, stderr.String(), want)
-	}
-}
-
-func TestRunReportsWrongInitTargetKind(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{initializeErr: &papercuts.OperationError{
-		Operation: "initialize log",
-		Path:      "/work/PAPERCUTS.md",
-		Scope:     papercuts.ProjectScope,
-		Effect:    papercuts.EffectUnchanged,
-		Err:       &papercuts.FileKindError{Kind: "directory"},
-	}}
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"init", "--no-agents"}, IO{
-		Stdin:  failingReader{},
-		Stdout: &bytes.Buffer{},
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-
-	want := "papercuts: init: cannot use \"/work/PAPERCUTS.md\" as a log: expected a regular file, not directory\n"
-	if exitCode != 1 || stderr.String() != want {
-		t.Errorf("Run() = exit %d, stderr %q; want exit 1, stderr %q", exitCode, stderr.String(), want)
-	}
-}
-
-func TestRunReportsMalformedGuidanceAfterDurableLogInit(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{
-		initializeRes: papercuts.InitializeResult{
-			Scope:      papercuts.ProjectScope,
-			Path:       "/work/PAPERCUTS.md",
-			AgentsPath: "/work/AGENTS.md",
-			State:      papercuts.InitializeCreated,
-			Effect:     papercuts.EffectDurable,
-		},
-		guidanceErr: &papercuts.OperationError{
-			Operation: "integrate guidance",
-			Path:      "/work/AGENTS.md",
-			Effect:    papercuts.EffectUnchanged,
-			Err:       papercuts.ErrMalformedGuidance,
-		},
-	}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"init", "--agents"}, IO{
-		Stdin:  failingReader{},
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-
-	wantOut := "Initialized project papercuts log at /work/PAPERCUTS.md\n"
-	wantErr := "papercuts: init: Papercuts markers in \"/work/AGENTS.md\" are malformed; log initialized at \"/work/PAPERCUTS.md\"; AGENTS.md unchanged\n"
-	if exitCode != 1 || stdout.String() != wantOut || stderr.String() != wantErr {
-		t.Errorf("Run(malformed guidance) = exit %d, stdout %q, stderr %q; want exit 1, stdout %q, stderr %q", exitCode, stdout.String(), stderr.String(), wantOut, wantErr)
-	}
-}
-
-func TestRunReportsMissingCustomGlobalLogWithExactInitCommand(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{captureErr: &papercuts.OperationError{
-		Operation:        "capture",
-		Path:             "/custom/PAPERCUTS.md",
-		Scope:            papercuts.GlobalScope,
-		CustomGlobalPath: true,
-		Effect:           papercuts.EffectUnchanged,
-		Err:              papercuts.ErrNotInitialized,
-	}}
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"capture", "--global", "--global-path", "/custom/PAPERCUTS.md", "--severity", "low", "friction"}, IO{
-		Stdin:  failingReader{},
-		Stdout: &bytes.Buffer{},
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-	want := "papercuts: capture: global log not found at \"/custom/PAPERCUTS.md\"; run `papercuts init --global --global-path \"/custom/PAPERCUTS.md\"`\n"
-	if exitCode != 1 || stderr.String() != want {
-		t.Errorf("Run() = exit %d, stderr %q; want exit 1, stderr %q", exitCode, stderr.String(), want)
-	}
-}
-
-func TestRunReportsMissingProjectLogWithInitCommand(t *testing.T) {
-	t.Parallel()
-
-	operations := &recordingOperations{captureErr: &papercuts.OperationError{
-		Operation: "capture",
-		Path:      "/work/PAPERCUTS.md",
-		Scope:     papercuts.ProjectScope,
-		Effect:    papercuts.EffectUnchanged,
-		Err:       papercuts.ErrNotInitialized,
-	}}
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	exitCode := Run(t.Context(), []string{"capture", "--severity", "low", "friction"}, IO{
-		Stdin:  failingReader{},
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}, operations, buildinfo.Info{})
-
-	if exitCode != 1 {
-		t.Errorf("Run() exit code = %d, want 1", exitCode)
-	}
-	want := "papercuts: capture: project log not found at \"/work/PAPERCUTS.md\"; run `papercuts init --project` in that directory\n"
-	if stderr.String() != want {
-		t.Errorf("Run() stderr = %q, want %q", stderr.String(), want)
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("Run() stdout = %q, want empty", stdout.String())
-	}
-}
-
-func TestRunRejectsVersionArguments(t *testing.T) {
-	t.Parallel()
-
-	for _, args := range [][]string{{"version", "extra"}, {"--version", "extra"}} {
-		var stdout bytes.Buffer
-		var stderr bytes.Buffer
-		exitCode := Run(t.Context(), args, IO{Stdout: &stdout, Stderr: &stderr}, nil, buildinfo.Info{})
-		want := "papercuts: version: does not accept arguments\n"
-		if exitCode != 2 || stdout.Len() != 0 || stderr.String() != want {
-			t.Errorf("Run(%v) = exit %d, stdout %q, stderr %q; want exit 2, empty stdout, stderr %q", args, exitCode, stdout.String(), stderr.String(), want)
-		}
-	}
-}
-
-func TestRunShowsVersionWithoutOperations(t *testing.T) {
-	t.Parallel()
-
-	for _, args := range [][]string{{"version"}, {"--version"}} {
-		var stdout bytes.Buffer
-		var stderr bytes.Buffer
-		exitCode := Run(t.Context(), args, IO{
-			Stdin:  failingReader{},
-			Stdout: &stdout,
-			Stderr: &stderr,
-		}, nil, buildinfo.Info{Version: "v0.1.0", Commit: "1a2b3c4", BuildDate: "2026-07-09T12:00:00Z"})
-		if exitCode != 0 || stderr.Len() != 0 {
-			t.Errorf("Run(%v) = exit %d, stderr %q; want exit 0 and empty stderr", args, exitCode, stderr.String())
-		}
-		want := "papercuts v0.1.0 (commit 1a2b3c4, built 2026-07-09T12:00:00Z)\n"
-		if stdout.String() != want {
-			t.Errorf("Run(%v) stdout = %q, want %q", args, stdout.String(), want)
-		}
-	}
-}
-
-type failingReader struct{}
-
-func (failingReader) Read([]byte) (int, error) {
-	return 0, errors.New("stdin must not be read")
+	})
 }
