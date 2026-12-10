@@ -131,7 +131,9 @@ func TestStoreKeepsConcurrentAppendsWhole(t *testing.T) {
 func TestResolveStoreDir(t *testing.T) {
 	t.Parallel()
 	home := func() (string, error) { return filepath.Join(string(filepath.Separator), "home", "dev"), nil }
-	absolute := filepath.Join(string(filepath.Separator), "data", "pc")
+	// A temporary directory is absolute on every operating system; a path that
+	// starts with a separator is not absolute on Windows.
+	absolute := filepath.Join(t.TempDir(), "pc")
 	tests := []struct {
 		name, env, want string
 		home            func() (string, error)
